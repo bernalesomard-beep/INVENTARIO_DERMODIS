@@ -1216,14 +1216,17 @@ let currentUser = null;
 let selectedItem = null;
 
 /* ==================== CARGA DE DATOS ==================== */
-function fetchCsv(url) {
-  return new Promise((resolve) => {
-    Papa.parse(url, {
-      download: true, header: true, skipEmptyLines: true,
-      complete: (res) => resolve(res.data),
-      error: () => resolve([])
-    });
-  });
+let errorLectura = '';
+async function fetchCsv(url) {
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return Papa.parse(await res.text(), { header: true, skipEmptyLines: true }).data;
+  } catch (e) {
+    console.error(url, e);
+    errorLectura = e.message;
+    return [];
+  }
 }
 
 // Códigos como texto y clasificación de ubicaciones.
@@ -1249,6 +1252,7 @@ async function loadAllData() {
   if (btn) btn.disabled = true;
   if (icon) icon.classList.add('spin');
   const claves = ['ubicaciones','data','manual','maestra','detalle'];
+  errorLectura = '';
   const res = await Promise.all(claves.map(k => fetchCsv(SHEET_URLS[k])));
   DB = { usuario: [], saldo: [], venta: [] };
   claves.forEach((k, n) => DB[k] = res[n].map(prepararFila));
@@ -1257,7 +1261,7 @@ async function loadAllData() {
   if (btn) btn.disabled = false;
   if (icon) icon.classList.remove('spin');
   const syncEl = document.getElementById('lastSync');
-  if (syncEl) syncEl.textContent = 'Última actualización: ' + new Date().toLocaleTimeString('es-PE');
+  if (syncEl) syncEl.textContent = 'Última actualización: ' + new Date().toLocaleTimeString('es-PE') + ' · Filas leídas: ' + claves.map(k => k.toUpperCase() + ' ' + DB[k].filter(r => r.CODIGO || r.UBICACION || r.ID_UBICACION).length).join(', ') + (errorLectura ? ' · Error de lectura: ' + errorLectura : '');
   dashSelected.clear();
   renderDashboard();
   renderSaldoDashboard();
@@ -3421,8 +3425,8 @@ function renderUsuariosTable() {
 const SHEET_TEMPLATES = {
   data: {
     label: 'DATA', dbKey: 'data',
-    headers: ['RACK', 'POSICION', 'NIVEL', 'UBICACION', 'CODIGO', 'DESCRIPCCION', 'EAN13', 'LOTE', 'EXPIRA', 'SALDO', 'CANTIDAD', 'ESTATUS', 'REGISTRO', 'USUARIO'],
-    example: ['A-01', '01', '1', 'A-01-1-01', 'SKU-10023', 'Producto de ejemplo', '7501234567890', 'L001', '31/12/2026', '150', '', '', '', ''],
+    headers: ['ID_DATA', 'UBICACION', 'CODIGO', 'DESCRIPCION', 'EAN13', 'LOTE BPCS', 'LOTE', 'EXPIRA', 'SALDO', 'CANTIDAD', 'ESTATUS', 'REGISTRO', 'USUARIO'],
+    example: ['1', '250102', 'SKU-10023', 'Producto de ejemplo', '7501234567890', '2606001477', 'SL', '20311231', '150', '', '', '', ''],
   },
   ubicaciones: {
     label: 'UBICACIONES', dbKey: 'ubicaciones',
@@ -3447,7 +3451,7 @@ function descargarPlantilla(sheetKey) {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([t.headers, t.example]);
   XLSX.utils.book_append_sheet(wb, ws, t.label.slice(0, 31));
-  XLSX.writeFile(wb, `Plantilla_${t.label}.xlsx`);
+  XLSX.writeFile(wb, `Plantilla_${t.label}.xls`, { bookType: 'biff8' });
 }
 
 function leerArchivoComoFilas(file) {
@@ -3491,7 +3495,15 @@ async function manejarSubidaArchivo(sheetKey, file, statusEl, modo) {
   }
 
   // Carga inmediata en la app (para que se vea al instante, aunque el guardado en el Sheet tarde/falle)
-  DB[t.dbKey] = rows;
+  if (sheetKey === 'data') {
+    if (!('CODIGO' in rows[0]) || !('UBICACION' in rows[0]) || !('SALDO' in rows[0])) {
+      statusEl.textContent = 'El archivo no tiene las columnas UBICACION, CODIGO y SALDO de la plantilla.';
+      return;
+    }
+    const base = modo === 'reemplazar' ? 0 : Math.max(0, ...(DB.data || []).map(r => Number(r.ID_DATA) || 0));
+    rows = rows.filter(r => String(r.CODIGO).trim()).map((r, n) => prepararFila({ ...r, ID_DATA: modo === 'reemplazar' && r.ID_DATA ? r.ID_DATA : String(base + n + 1) }));
+  }
+  DB[t.dbKey] = sheetKey === 'data' && modo !== 'reemplazar' ? [...(DB.data || []), ...rows] : rows;
   if (sheetKey === 'data') { renderDataTable(); renderDashboard(); }
   if (sheetKey === 'ubicaciones') { renderUbiTable(); }
   if (sheetKey === 'maestra') { renderMaestraTable(); }
@@ -3995,6 +4007,340 @@ br.addEventListener('click', () => {
 });
 }
 loadAllData();
+</script>
+<script id="panel-por-codigo">
+/* Panel de control y detalle por código (DATA + HOJA MANUAL) */
+(function () {
+  const sub = document.getElementById('dashSubMonitoreo');
+  const viejos = [...sub.children];
+  const panel = document.createElement('div');
+  sub.appendChild(panel);
+  const card = 'bg-white border border-outline-variant rounded-xl p-4';
+  panel.innerHTML = `
+    <div id="pcKpi" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3"></div>
+    <div id="pcExac" class="grid grid-cols-1 lg:grid-cols-4 gap-3 mb-3"></div>
+    <div class="mb-3">
+      <div class="${card}"><h3 class="text-sm mb-2">Distribución por estatus (códigos, neto)</h3><div id="pcEst"></div></div>
+    </div>
+    <div class="${card}">
+      <h3 class="text-sm mb-2">Detalle por código</h3>
+      <div id="pcBarra" class="flex flex-wrap gap-2 mb-3">
+        <input id="pcBuscar" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm" placeholder="Código, descripción, EAN o ubicación">
+        <select id="pcFiltro" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm"><option value="">Todos los estatus</option><option>Conforme</option><option>Faltante</option><option>Sobrante</option><option>Pendiente</option></select>
+        <button id="pcExportar" type="button" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm">Exportar a Excel</button>
+      </div>
+      <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr>${['Código','Descripción','EAN','Total ubic.','Ubic. pend.','Unidades','Inventariado','Pendiente','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBody"></tbody></table></div>
+      <p id="pcPie" class="text-xs mt-2"></p>
+    </div>`;
+  const fila = document.createElement('div');
+  fila.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start';
+  panel.style.cssText = 'flex:1 1 640px;min-width:0';
+  const lado = document.createElement('aside');
+  lado.className = card;
+  lado.style.cssText = 'flex:0 0 290px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto';
+  lado.innerHTML = '<h3 class="text-sm mb-2">Progreso por rack</h3><div id="pcRack"></div>';
+  fila.append(panel, lado);
+  sub.appendChild(fila);
+  for (let e = sub; e && e.tagName !== 'MAIN'; e = e.parentElement) e.style.maxWidth = 'none';
+  const dup = document.querySelector('[data-dash-sub="duplicados"]'); if (dup) dup.style.display = 'none';
+  const $ = id => document.getElementById(id);
+  const barra = $('pcBarra');
+  const rech = $('btnRechequeo'); if (rech) barra.appendChild(rech);
+  const tras = [...sub.querySelectorAll('button')].find(b => /Traslados armados/i.test(b.textContent));
+  if (tras) barra.appendChild(tras);
+  viejos.forEach(el => el.style.display = 'none');
+  const rango = $('dashSubMonitoreo').closest('section, [id^="panel"]');
+  if (rango) rango.querySelectorAll('input[type="date"]').forEach(i => { if (!sub.contains(i)) i.parentElement.style.display = 'none'; });
+
+  const abiertos = new Set(), traslados = new Set();
+  let codigos = [];
+  const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const num = v => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
+  const contado = v => String(v ?? '').trim() !== '';
+  const fmt = n => n.toLocaleString('en-US');
+  const pct = (a, b) => b ? (a * 100 / b).toFixed(1) + '%' : '0.0%';
+  const barraH = (et, a, b, texto, color) => `<div class="mb-2"><div class="flex justify-between text-xs"><span>${esc(et)}</span><span>${texto}</span></div><div class="h-2 rounded-full bg-surface-container"><div class="h-2 rounded-full" style="width:${b ? a * 100 / b : 0}%;background:${color || 'var(--primary)'}"></div></div></div>`;
+
+  function calcular() {
+    const data = (DB.data || []).filter(r => r.CODIGO), manual = (DB.manual || []).filter(r => r.CODIGO);
+    const grupo = (claveDe) => {
+      const m = new Map();
+      const g = k => m.get(k) || m.set(k, { saldo: 0, cont: 0, pend: 0 }).get(k);
+      data.forEach(r => { const x = g(claveDe(r)); x.saldo += num(r.SALDO); contado(r.CANTIDAD) ? x.cont += num(r.CANTIDAD) : x.pend++; });
+      manual.forEach(r => { g(claveDe(r)).cont += num(r.CANTIDAD); });
+      const listos = [...m.values()].filter(x => !x.pend);
+      return { total: m.size, listos: listos.length, ok: listos.filter(x => x.cont === x.saldo).length };
+    };
+    const ubic = r => r.UBICACION || r['UBICACIÓN'] || '';
+    const porCod = new Map();
+    const cod = r => porCod.get(r.CODIGO) || porCod.set(r.CODIGO, { codigo: r.CODIGO, desc: '', ean: '', data: [], manual: [] }).get(r.CODIGO);
+    data.forEach(r => cod(r).data.push(r));
+    manual.forEach(r => cod(r).manual.push(r));
+    codigos = [...porCod.values()].map(c => {
+      const todo = [...c.data, ...c.manual];
+      c.desc = (todo.find(r => r.DESCRIPCION) || {}).DESCRIPCION || '';
+      const e = todo.find(r => r.EAN13 || r['EAN 13']) || {};
+      c.ean = e.EAN13 || e['EAN 13'] || '';
+      c.ubics = [...new Set(todo.map(ubic).filter(Boolean))];
+      c.ubPend = new Set(c.data.filter(r => !contado(r.CANTIDAD)).map(ubic)).size;
+      c.unid = c.data.reduce((t, r) => t + num(r.SALDO), 0);
+      c.inv = todo.reduce((t, r) => t + num(r.CANTIDAD), 0);
+      c.falta = Math.max(0, c.unid - c.inv);
+      c.est = c.ubPend ? 'Pendiente' : c.inv === c.unid ? 'Conforme' : c.inv < c.unid ? 'Faltante' : 'Sobrante';
+      return c;
+    });
+    const hechas = data.filter(r => contado(r.CANTIDAD));
+    const ok = hechas.filter(r => num(r.CANTIDAD) === num(r.SALDO)).length;
+    const racks = new Map();
+    data.forEach(r => { const k = r.RACK || 'Sin ubicación', x = racks.get(k) || racks.set(k, { t: 0, c: 0 }).get(k); x.t++; if (contado(r.CANTIDAD)) x.c++; });
+    return { total: data.length, hechas: hechas.length, ok, racks,
+      exU: grupo(r => ubic(r) + '|' + r.CODIGO), exC: grupo(r => r.CODIGO), exL: grupo(r => (r.LOTE || '') + '|' + r.CODIGO) };
+  }
+
+  function pintarPanel() {
+    const m = calcular();
+    $('pcKpi').innerHTML = [['Líneas a inventariar', m.total], ['Líneas pendientes', m.total - m.hechas], ['Líneas correctas', m.ok], ['Líneas incorrectas', m.hechas - m.ok]]
+      .map(([t, v]) => `<div class="${card}"><p class="text-xs uppercase">${t}</p><p class="text-3xl font-data font-bold">${fmt(v)}</p></div>`).join('');
+    const ex = (t, x) => `<div class="${card}"><p class="text-xs uppercase">${t}</p><p class="text-3xl font-data font-bold mb-1">${pct(x.ok, x.listos)}</p>${barraH('Correctos', x.ok, x.listos, fmt(x.ok) + ' de ' + fmt(x.listos) + ' contados')}</div>`;
+    $('pcExac').innerHTML = ex('Exactitud por ubicación', m.exU) + ex('Exactitud por código', m.exC) + ex('Exactitud por lote', m.exL)
+      + `<div class="${card}"><p class="text-xs uppercase">Progreso global</p><p class="text-3xl font-data font-bold mb-1">${pct(m.hechas, m.total)}</p>${barraH('Líneas contadas', m.hechas, m.total, fmt(m.hechas) + ' de ' + fmt(m.total))}</div>`;
+    $('pcRack').innerHTML = [...m.racks].sort((a, b) => a[0].localeCompare(b[0])).map(([k, x]) => barraH(k, x.c, x.t, `${fmt(x.c)} de ${fmt(x.t)} (${pct(x.c, x.t)})`)).join('');
+    $('pcEst').innerHTML = [['Conforme', '#3F8F73'], ['Faltante', '#C94F4F'], ['Sobrante', '#A86612'], ['Pendiente', '#68747A']].map(([e, col]) => {
+      const n = codigos.filter(c => c.est === e).length;
+      return barraH(e, n, codigos.length, `${fmt(n)} (${pct(n, codigos.length)})`, col);
+    }).join('');
+    pintarDetalle();
+  }
+
+  function filtrados() {
+    const q = $('pcBuscar').value.trim().toLowerCase(), e = $('pcFiltro').value;
+    return codigos.filter(c => (!e || c.est === e) && (!q || [c.codigo, c.desc, c.ean, ...c.ubics].join(' ').toLowerCase().includes(q)));
+  }
+
+  function lineas(c) {
+    const fila = (origen, r) => {
+      const d = origen === 'DATA' && contado(r.CANTIDAD) ? num(r.CANTIDAD) - num(r.SALDO) : null;
+      return `<tr class="border-t border-surface-variant">${[origen, r.UBICACION || r['UBICACIÓN'] || '-', r.LOTE || '-', origen === 'DATA' ? fmt(num(r.SALDO)) : '-', contado(r.CANTIDAD) ? fmt(num(r.CANTIDAD)) : 'Pendiente', d === null ? '-' : (d > 0 ? '+' : '') + d].map(v => `<td class="p-1.5 font-data">${esc(v)}</td>`).join('')}</tr>`;
+    };
+    return `<tr><td colspan="9" class="p-3 bg-surface-container-low"><table class="w-full text-xs"><tr class="text-left">${['Origen','Ubicación','Lote','Saldo','Conteo','Diferencia'].map(t => `<td class="p-1.5 font-semibold">${t}</td>`).join('')}</tr>${c.data.map(r => fila('DATA', r)).join('')}${c.manual.map(r => fila('HOJA MANUAL', r)).join('')}</table><button type="button" class="pc-tras underline text-xs mt-2" data-cod="${esc(c.codigo)}">${traslados.has(c.codigo) ? 'Ocultar' : 'Armar'} traslado TRFMAS</button></td></tr>`
+      + (traslados.has(c.codigo) ? renderResumenSubtablaHtml(c.codigo, '', 9) : '');
+  }
+
+  function pintarDetalle() {
+    const lista = filtrados();
+    $('pcBody').innerHTML = lista.slice(0, 300).map(c => `<tr class="border-t border-surface-variant cursor-pointer pc-cod" data-cod="${esc(c.codigo)}">
+      <td class="p-2 font-data font-semibold whitespace-nowrap">${abiertos.has(c.codigo) ? '▼' : '▶'} ${esc(c.codigo)}</td><td class="p-2">${esc(c.desc)}</td><td class="p-2 font-data">${esc(c.ean)}</td>
+      ${[c.ubics.length, c.ubPend, c.unid, c.inv, c.falta].map(v => `<td class="p-2 font-data">${fmt(v)}</td>`).join('')}<td class="p-2">${c.est}</td></tr>${abiertos.has(c.codigo) ? lineas(c) : ''}`).join('');
+    $('pcPie').textContent = `Mostrando ${Math.min(300, lista.length)} de ${lista.length} códigos`;
+  }
+
+  $('pcBody').addEventListener('click', e => {
+    const t = e.target.closest('.pc-tras'), f = e.target.closest('.pc-cod');
+    const set = t ? traslados : abiertos, k = (t || f) && (t || f).dataset.cod;
+    if (!k) return;
+    set.has(k) ? set.delete(k) : set.add(k);
+    pintarDetalle();
+  });
+  $('pcBuscar').addEventListener('input', pintarDetalle);
+  $('pcFiltro').addEventListener('change', pintarDetalle);
+  $('pcExportar').textContent = 'Descargar detalle (.xls)';
+  $('pcExportar').addEventListener('click', () => {
+    const lista = filtrados();
+    const resumen = lista.map(c => ({ CODIGO: c.codigo, DESCRIPCION: c.desc, EAN: String(c.ean), TOTAL_UBICACIONES: c.ubics.length, UBIC_PENDIENTES: c.ubPend, UNIDADES: c.unid, INVENTARIADO: c.inv, PENDIENTE: c.falta, ESTATUS: c.est }));
+    const lineas = lista.flatMap(c => [...c.data.map(r => ['DATA', r]), ...c.manual.map(r => ['HOJA MANUAL', r])].map(([origen, r]) => ({
+      ORIGEN: origen, CODIGO: c.codigo, DESCRIPCION: c.desc, UBICACION: r.UBICACION || r['UBICACIÓN'] || '', LOTE_BPCS: r['LOTE BPCS'] || '', LOTE: r.LOTE || '',
+      SALDO: origen === 'DATA' ? num(r.SALDO) : '', CONTEO: contado(r.CANTIDAD) ? num(r.CANTIDAD) : '',
+      DIFERENCIA: origen === 'DATA' && contado(r.CANTIDAD) ? num(r.CANTIDAD) - num(r.SALDO) : '' })));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumen), 'Por codigo');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(lineas), 'Lineas');
+    XLSX.writeFile(wb, 'Detalle_inventario.xls', { bookType: 'biff8' });
+  });
+  const carga = document.createElement('div');
+  carga.className = 'flex flex-wrap items-center gap-2';
+  const boton = 'border border-outline-variant rounded-lg px-3 py-1.5 text-sm cursor-pointer';
+  carga.innerHTML = `<button type="button" id="pcPlantilla" class="${boton}">Plantilla DATA (.xls)</button>
+    <label class="${boton}">Subir DATA<input id="pcSubir" type="file" accept=".xls,.xlsx,.csv" class="hidden"></label>
+    <label class="text-xs"><input id="pcReemplazar" type="checkbox"> Reemplazar lo existente</label><span id="pcEstado" class="text-xs"></span>`;
+  const tabs = document.querySelector('[data-dash-sub="monitoreo"]').parentElement;
+  const cabecera = document.createElement('div');
+  cabecera.className = 'flex flex-wrap items-center justify-between gap-3 mb-4';
+  tabs.before(cabecera);
+  tabs.style.margin = '0';
+  cabecera.append(tabs, carga);
+  $('pcPlantilla').addEventListener('click', () => descargarPlantilla('data'));
+  $('pcSubir').addEventListener('change', e => {
+    const archivo = e.target.files[0];
+    const revisadas = (DB.data || []).filter(r => contado(r.CANTIDAD)).length;
+    if (archivo && (!$('pcReemplazar').checked || !revisadas || confirm(`Hay ${revisadas} línea(s) ya contadas y se van a sobrescribir. ¿Continuar?`)))
+      manejarSubidaArchivo('data', archivo, $('pcEstado'), $('pcReemplazar').checked ? 'reemplazar' : 'agregar');
+    e.target.value = '';
+  });
+
+  const original = renderDashDetailTable;
+  renderDashDetailTable = function () { original(); pintarPanel(); };
+  pintarPanel();
+})();
+</script>
+<script id="trfmas-faltantes">
+/* TRFMAS para faltantes sin sobrante: RTOWH, RTOLC y RRSNC los indica el usuario */
+(function () {
+  const n = v => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
+  const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const boton = document.createElement('button');
+  boton.type = 'button';
+  boton.className = 'border border-outline-variant rounded-lg px-3 py-1.5 text-sm';
+  boton.textContent = 'TRFMAS faltantes';
+  document.getElementById('pcBarra').appendChild(boton);
+  const dlg = document.createElement('dialog');
+  dlg.style.cssText = 'width:min(760px,95vw);border-radius:16px;padding:16px;border:1px solid #ccc';
+  document.body.appendChild(dlg);
+  let filas = [];
+
+  function pendientes() {
+    let armados = [];
+    try { armados = JSON.parse(localStorage.getItem('invent2026_trfmas_traslados_v1')) || []; } catch (e) {}
+    return (DB.data || []).filter(r => r.CODIGO && String(r.CANTIDAD ?? '').trim() !== '').map(r => {
+      const usado = armados.filter(t => t.codigo === r.CODIGO && (t.idData ? String(t.idData) === String(r.ID_DATA) : t.ubicFaltante === r.UBICACION))
+        .reduce((s, t) => s + Math.abs(n(t.qty)), 0);
+      return { r, qty: Math.round(n(r.SALDO) - n(r.CANTIDAD) - usado) };
+    }).filter(f => f.qty > 0);
+  }
+
+  boton.addEventListener('click', () => {
+    filas = window.restoFaltantes();
+    if (!filas.length) { alert('No hay faltantes pendientes.'); return; }
+    const campo = (id, et, v) => `<label class="text-xs">${et}<input id="${id}" value="${v}" class="block border rounded-lg px-2 py-1 text-sm w-32"></label>`;
+    dlg.innerHTML = `<h3 class="text-base mb-2">TRFMAS de faltantes</h3>
+      <div class="flex flex-wrap gap-3 mb-3">${campo('tfWh', 'RTOWH', '')}${campo('tfLc', 'RTOLC', '')}${campo('tfRs', 'RRSNC', '')}</div>
+      <div style="max-height:50vh;overflow:auto"><table class="w-full text-xs"><tr class="text-left"><th><input type="checkbox" id="tfTodos" checked></th><th>Código</th><th>Lote</th><th>RFRLC</th><th>Cantidad</th></tr>
+      ${filas.map((f, i) => `<tr><td class="p-1"><input type="checkbox" class="tf-sel" value="${i}" checked></td><td>${esc(f.r.CODIGO)}</td><td>${esc(f.r['LOTE BPCS'])}</td><td>${esc(f.r.UBICACION)}</td><td>${f.qty}</td></tr>`).join('')}</table></div>
+      <div class="flex gap-2 justify-end mt-3"><button type="button" id="tfCerrar" class="border rounded-lg px-3 py-1.5 text-sm">Cerrar</button><button type="button" id="tfBajar" class="border rounded-lg px-3 py-1.5 text-sm font-semibold">Descargar</button></div>`;
+    dlg.querySelector('#tfTodos').onchange = e => dlg.querySelectorAll('.tf-sel').forEach(c => c.checked = e.target.checked);
+    dlg.querySelector('#tfCerrar').onclick = () => dlg.close();
+    dlg.querySelector('#tfBajar').onclick = () => {
+      const [wh, lc, rs] = ['#tfWh', '#tfLc', '#tfRs'].map(id => dlg.querySelector(id).value.trim().toUpperCase());
+      const sel = [...dlg.querySelectorAll('.tf-sel:checked')].map(c => filas[c.value]);
+      if (!wh || !lc || !rs) { alert('Completa RTOWH, RTOLC y RRSNC.'); return; }
+      if (!sel.length) { alert('Selecciona al menos una línea.'); return; }
+      const ws = XLSX.utils.aoa_to_sheet([['RCCUS', 'RFRWH', 'RTOWH', 'RBPRD', 'RBLOT', 'RQTYT', 'RFRLC', 'RTOLC', 'RRSNC', 'RNDOC', 'RCOM'],
+        ...sel.map(({ r, qty }) => [23, 'PG', wh, r.CODIGO, r['LOTE BPCS'] || '', qty, r.UBICACION, lc, rs, r.ID_DATA && !isNaN(r.ID_DATA) ? Number(r.ID_DATA) : (r.ID_DATA || ''), 'TRASL. INV'])]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'TRFMAS');
+      XLSX.writeFile(wb, `TRFMAS_FALTANTES_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      dlg.close();
+    };
+    dlg.showModal();
+  });
+})();
+</script>
+<script id="ajustes-lote">
+/* TRFMAS (mismo lote) y SIGTRA / SIWTRA (lote distinto) en Códigos con Faltante y/o Sobrante */
+(function () {
+  const n = v => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
+  const hay = v => String(v ?? '').trim() !== '';
+  const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const lote = r => String(r['LOTE BPCS'] || '').trim();
+  const ubic = r => r.UBICACION || r['UBICACIÓN'] || '';
+  const fecha = v => {
+    const t = String(v || '').trim(), m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    return m ? Number(m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0')) : /^\d{8}$/.test(t) ? Number(t) : t;
+  };
+
+  function cruzar() {
+    const m = new Map();
+    const linea = r => {
+      const k = [r.CODIGO, ubic(r), lote(r)].join('|');
+      if (!m.has(k)) m.set(k, { codigo: r.CODIGO, ubic: ubic(r), lote: lote(r), expira: r.EXPIRA || '', id: r.ID_DATA || '', saldo: 0, cont: 0, contada: false });
+      return m.get(k);
+    };
+    (DB.data || []).filter(r => r.CODIGO && hay(r.CANTIDAD)).forEach(r => { const x = linea(r); x.saldo += n(r.SALDO); x.cont += n(r.CANTIDAD); x.contada = true; });
+    (DB.manual || []).filter(r => r.CODIGO && hay(r.CANTIDAD)).forEach(r => { const x = linea(r); x.cont += n(r.CANTIDAD); x.expira = x.expira || r.EXPIRA || ''; });
+    const todas = [...m.values()].map(x => ({ ...x, dif: Math.round(x.cont - x.saldo) })).filter(x => x.dif);
+    const falt = todas.filter(x => x.dif < 0).map(x => ({ ...x, resta: -x.dif }));
+    const sobr = todas.filter(x => x.dif > 0).map(x => ({ ...x, resta: x.dif }));
+    const parear = mismoLote => {
+      const pares = [];
+      falt.forEach(f => sobr.forEach(s => {
+        if (s.codigo !== f.codigo || !f.resta || !s.resta || !f.lote || !s.lote || (f.lote === s.lote) !== mismoLote) return;
+        const q = Math.min(f.resta, s.resta);
+        f.resta -= q; s.resta -= q;
+        pares.push({ f, s, q, id: [f.codigo, f.ubic, f.lote, s.ubic, s.lote].join('|') });
+      }));
+      return pares;
+    };
+    const trf = parear(true), aj = parear(false);
+    return { todas, trf, aj, falt };
+  }
+  window.restoFaltantes = () => cruzar().falt.filter(f => f.resta > 0 && f.id)
+    .map(f => ({ r: { CODIGO: f.codigo, 'LOTE BPCS': f.lote, UBICACION: f.ubic, ID_DATA: f.id }, qty: f.resta }));
+
+  const sub = document.getElementById('dashSubTrfmas');
+  [...sub.children].forEach(el => el.style.display = 'none');
+  const caja = document.createElement('div');
+  caja.className = 'bg-white border border-outline-variant rounded-xl p-4';
+  const btn = 'border border-outline-variant rounded-lg px-3 py-1.5 text-sm font-semibold';
+  caja.innerHTML = `<h3 class="text-sm mb-3">Códigos con Faltante y/o Sobrante</h3>
+    <div id="alBotones" class="flex flex-wrap gap-2 mb-3">${['TRFMAS', 'SIGTRA', 'SIWTRA'].map(t => `<button type="button" class="${btn}" data-al="${t}">${t}</button>`).join('')}</div>
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr>${['Código', 'Lote BPCS', 'Ubicación', 'Saldo', 'Contado', 'Diferencia'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="alBody"></tbody></table></div>`;
+  sub.appendChild(caja);
+  const faltantes = [...document.querySelectorAll('#pcBarra button')].find(b => b.textContent === 'TRFMAS faltantes');
+  if (faltantes) caja.querySelector('#alBotones').appendChild(faltantes);
+  const viejo = [...document.querySelectorAll('#pcBarra button')].find(b => /Traslados armados/i.test(b.textContent));
+  if (viejo) viejo.style.display = 'none';
+  const estilo = document.createElement('style');
+  estilo.textContent = '.pc-tras{display:none}';
+  document.head.appendChild(estilo);
+
+  function pintar() {
+    const { todas } = cruzar();
+    caja.querySelector('#alBody').innerHTML = todas.sort((a, b) => a.codigo.localeCompare(b.codigo)).map(x =>
+      `<tr class="border-t border-surface-variant">${[x.codigo, x.lote || 'Sin lote', x.ubic, x.saldo, x.cont, (x.dif > 0 ? '+' : '') + x.dif].map(v => `<td class="p-2 font-data">${esc(v)}</td>`).join('')}</tr>`).join('')
+      || '<tr><td colspan="6" class="p-2">Sin faltantes ni sobrantes.</td></tr>';
+  }
+
+  const dlg = document.createElement('dialog');
+  dlg.style.cssText = 'width:min(900px,96vw);border-radius:16px;padding:16px;border:1px solid #ccc';
+  document.body.appendChild(dlg);
+  const fuera = new Set(), almacen = {};
+  let comentario = 'AJUSTE DE INVENTARIO';
+
+  function abrir(tipo) {
+    const c = cruzar(), pares = tipo === 'TRFMAS' ? c.trf : c.aj;
+    if (!pares.length) { alert(tipo === 'TRFMAS' ? 'No hay faltantes y sobrantes del mismo lote.' : 'No hay faltantes y sobrantes de lotes distintos.'); return; }
+    const wh = (i, lado) => `<input class="al-wh border rounded px-1 w-12" data-i="${i}" data-l="${lado}" value="${esc(almacen[pares[i].id + lado] || 'PG')}">`;
+    dlg.innerHTML = `<h3 class="text-base mb-2">${tipo}</h3>
+      ${tipo === 'TRFMAS' ? '' : `<label class="text-xs">RCCMT <input id="alCom" class="border rounded px-2 py-1 w-72" value="${esc(comentario)}"></label>`}
+      <div style="max-height:55vh;overflow:auto" class="my-2"><table class="w-full text-xs"><tr class="text-left">${['', 'Código', 'Retira lote', 'Almacén', 'Ubicación', 'Ingresa lote', 'Almacén', 'Ubicación', 'Cantidad'].map(t => `<th class="p-1">${t}</th>`).join('')}</tr>
+      ${pares.map((p, i) => `<tr><td class="p-1"><input type="checkbox" class="al-sel" value="${i}" ${fuera.has(p.id) ? '' : 'checked'}></td><td>${esc(p.f.codigo)}</td><td>${esc(p.f.lote)}</td><td>${wh(i, 'f')}</td><td>${esc(p.f.ubic)}</td><td>${esc(p.s.lote)}</td><td>${wh(i, 's')}</td><td>${esc(p.s.ubic)}</td><td>${p.q}</td></tr>`).join('')}</table></div>
+      <div class="flex gap-2 justify-end"><button type="button" id="alCerrar" class="${btn}">Cerrar</button><button type="button" id="alBajar" class="${btn}">Descargar ${tipo}</button></div>`;
+    dlg.querySelectorAll('.al-wh').forEach(e => e.onchange = () => almacen[pares[e.dataset.i].id + e.dataset.l] = e.value.trim().toUpperCase());
+    dlg.querySelectorAll('.al-sel').forEach(e => e.onchange = () => e.checked ? fuera.delete(pares[e.value].id) : fuera.add(pares[e.value].id));
+    const com = dlg.querySelector('#alCom'); if (com) com.onchange = () => comentario = com.value;
+    dlg.querySelector('#alCerrar').onclick = () => dlg.close();
+    dlg.querySelector('#alBajar').onclick = () => {
+      const sel = pares.filter(p => !fuera.has(p.id));
+      if (!sel.length) { alert('Selecciona al menos una línea.'); return; }
+      const w = (p, l) => almacen[p.id + l] || 'PG';
+      const filas = tipo === 'TRFMAS'
+        ? [['RCCUS', 'RFRWH', 'RTOWH', 'RBPRD', 'RBLOT', 'RQTYT', 'RFRLC', 'RTOLC', 'RRSNC', 'RNDOC', 'RCOM'],
+          ...sel.map(p => [23, w(p, 'f'), w(p, 's'), p.f.codigo, p.f.lote, p.q, p.f.ubic, p.s.ubic, '01', p.f.id && !isNaN(p.f.id) ? Number(p.f.id) : p.f.id, 'TRASL. INV'])]
+        : [['RCCUS', 'RSEQ', 'RCPROD', 'RLOTE', 'RWHS', 'RLOC', 'RQTY', 'RTRAN', 'RDEXP', 'RNRANA', 'RNDOC', 'RDREF', 'RCCMT', 'RRCDE'],
+          ...sel.map((p, i) => {
+            const x = tipo === 'SIGTRA' ? p.f : p.s;
+            return [23, i + 1, x.codigo, x.lote, w(p, tipo === 'SIGTRA' ? 'f' : 's'), x.ubic, p.q, tipo === 'SIGTRA' ? 'II' : 'RR', fecha(x.expira), '', '', '', comentario, '02'];
+          })];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), tipo);
+      XLSX.writeFile(wb, tipo + '.xls', { bookType: 'biff8' });
+    };
+    dlg.showModal();
+  }
+  caja.querySelectorAll('[data-al]').forEach(b => b.addEventListener('click', () => abrir(b.dataset.al)));
+  const original = renderDashDetailTable;
+  renderDashDetailTable = function () { original(); pintar(); };
+  pintar();
+})();
 </script>
 <script id="osawms-subindice">
 (function(){
