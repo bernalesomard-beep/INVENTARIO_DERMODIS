@@ -1183,7 +1183,7 @@ const DEFAULT_SHEET_URLS = {
 };
 
 // URL original del Apps Script Web App (termina en /exec).
-const DEFAULT_GAS_URL = ""; // PEGAR AQUÍ el enlace /exec del nuevo Apps Script
+const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbxJc6PMYIPxalhCw3jSr-xxSThY6NsQ1bLC96bP986UqJ3uf7PDJSWm3xW0pCdsFxbFFw/exec";
 
 // Etiquetas legibles para el panel de Configuración.
 const SHEET_URL_LABELS = {
@@ -4020,7 +4020,7 @@ loadAllData();
     <div id="pcKpi" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3"></div>
     <div id="pcExac" class="grid grid-cols-1 lg:grid-cols-4 gap-3 mb-3"></div>
     <div class="mb-3">
-      <div class="${card}"><h3 class="text-sm mb-2">Distribución por estatus (códigos, neto)</h3><div id="pcEst"></div></div>
+      <div class="${card}"><h3 class="text-sm mb-2">Distribución por estatus (neto por código)</h3><div id="pcEst"></div></div>
     </div>
     <div class="${card}">
       <h3 class="text-sm mb-2">Detalle por código</h3>
@@ -4029,7 +4029,7 @@ loadAllData();
         <select id="pcFiltro" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm"><option value="">Todos los estatus</option><option>Conforme</option><option>Faltante</option><option>Sobrante</option><option>Pendiente</option></select>
         <button id="pcExportar" type="button" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm">Exportar a Excel</button>
       </div>
-      <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr>${['Código','Descripción','EAN','Total ubic.','Ubic. pend.','Unidades','Inventariado','Pendiente','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBody"></tbody></table></div>
+      <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="pcTodos" title="Seleccionar todo"></th>${['Código','Descripción','EAN','Total ubic.','Ubic. pend.','Unidades','Inventariado','Pendiente','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBody"></tbody></table></div>
       <p id="pcPie" class="text-xs mt-2"></p>
     </div>`;
   const fila = document.createElement('div');
@@ -4052,13 +4052,13 @@ loadAllData();
   const rango = $('dashSubMonitoreo').closest('section, [id^="panel"]');
   if (rango) rango.querySelectorAll('input[type="date"]').forEach(i => { if (!sub.contains(i)) i.parentElement.style.display = 'none'; });
 
-  const abiertos = new Set(), traslados = new Set();
+  const abiertos = new Set(), traslados = new Set(), marcados = new Set();
   let codigos = [];
   const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const num = v => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
   const contado = v => String(v ?? '').trim() !== '';
   const fmt = n => n.toLocaleString('en-US');
-  const pct = (a, b) => b ? (a * 100 / b).toFixed(1) + '%' : '0.0%';
+  const pct = (a, b) => b ? (a * 100 / b).toFixed(3) + '%' : '0.000%';
   const barraH = (et, a, b, texto, color) => `<div class="mb-2"><div class="flex justify-between text-xs"><span>${esc(et)}</span><span>${texto}</span></div><div class="h-2 rounded-full bg-surface-container"><div class="h-2 rounded-full" style="width:${b ? a * 100 / b : 0}%;background:${color || 'var(--primary)'}"></div></div></div>`;
 
   function calcular() {
@@ -4069,7 +4069,8 @@ loadAllData();
       data.forEach(r => { const x = g(claveDe(r)); x.saldo += num(r.SALDO); contado(r.CANTIDAD) ? x.cont += num(r.CANTIDAD) : x.pend++; });
       manual.forEach(r => { g(claveDe(r)).cont += num(r.CANTIDAD); });
       const listos = [...m.values()].filter(x => !x.pend);
-      return { total: m.size, listos: listos.length, ok: listos.filter(x => x.cont === x.saldo).length };
+      return { total: m.size, listos: listos.length, ok: listos.filter(x => x.cont === x.saldo).length,
+        uok: listos.reduce((t, x) => t + Math.min(x.cont, x.saldo), 0), ut: listos.reduce((t, x) => t + x.saldo, 0) };
     };
     const ubic = r => r.UBICACION || r['UBICACIÓN'] || '';
     const porCod = new Map();
@@ -4101,14 +4102,27 @@ loadAllData();
     const m = calcular();
     $('pcKpi').innerHTML = [['Líneas a inventariar', m.total], ['Líneas pendientes', m.total - m.hechas], ['Líneas correctas', m.ok], ['Líneas incorrectas', m.hechas - m.ok]]
       .map(([t, v]) => `<div class="${card}"><p class="text-xs uppercase">${t}</p><p class="text-3xl font-data font-bold">${fmt(v)}</p></div>`).join('');
-    const ex = (t, x) => `<div class="${card}"><p class="text-xs uppercase">${t}</p><p class="text-3xl font-data font-bold mb-1">${pct(x.ok, x.listos)}</p>${barraH('Correctos', x.ok, x.listos, fmt(x.ok) + ' de ' + fmt(x.listos) + ' contados')}</div>`;
+    const ex = (t, x) => `<div class="${card}"><p class="text-xs uppercase">${t}</p><p class="text-3xl font-data font-bold mb-1">${pct(x.ok, x.listos)}</p>${barraH('Correctos', x.ok, x.listos, fmt(x.ok) + ' de ' + fmt(x.listos) + ' contados')}<p class="text-xs">Unidades: <b>${pct(x.uok, x.ut)}</b> (${fmt(x.uok)} de ${fmt(x.ut)})</p></div>`;
     $('pcExac').innerHTML = ex('Exactitud por ubicación', m.exU) + ex('Exactitud por código', m.exC) + ex('Exactitud por lote', m.exL)
       + `<div class="${card}"><p class="text-xs uppercase">Progreso global</p><p class="text-3xl font-data font-bold mb-1">${pct(m.hechas, m.total)}</p>${barraH('Líneas contadas', m.hechas, m.total, fmt(m.hechas) + ' de ' + fmt(m.total))}</div>`;
     $('pcRack').innerHTML = [...m.racks].sort((a, b) => a[0].localeCompare(b[0])).map(([k, x]) => barraH(k, x.c, x.t, `${fmt(x.c)} de ${fmt(x.t)} (${pct(x.c, x.t)})`)).join('');
-    $('pcEst').innerHTML = [['Conforme', '#3F8F73'], ['Faltante', '#C94F4F'], ['Sobrante', '#A86612'], ['Pendiente', '#68747A']].map(([e, col]) => {
-      const n = codigos.filter(c => c.est === e).length;
-      return barraH(e, n, codigos.length, `${fmt(n)} (${pct(n, codigos.length)})`, col);
-    }).join('');
+    const cat = { Conforme: [0, 0, '#3F8F73'], Sobrante: [0, 0, '#A86612'], Faltante: [0, 0, '#C94F4F'], Pendiente: [0, 0, '#68747A'] };
+    let unidTotal = 0, contados = 0, real = 0;
+    codigos.forEach(c => {
+      const pend = c.data.filter(r => !contado(r.CANTIDAD)).reduce((t, r) => t + num(r.SALDO), 0);
+      const saldo = c.unid - pend, ok = Math.min(c.inv, saldo);
+      cat[c.est][0]++;
+      if (c.est !== 'Pendiente') contados++;
+      cat.Conforme[1] += ok; cat.Faltante[1] += saldo - ok; cat.Sobrante[1] += c.inv - ok; cat.Pendiente[1] += pend;
+      unidTotal += c.unid; real += ok;
+    });
+    const col = (v, total, color, claro) => `<div style="display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:52px">
+      <span class="text-xs font-data">${fmt(v)}</span><span style="font-size:10px">${pct(v, total)}</span>
+      <div style="width:28px;height:${v ? Math.max(4, Math.min(1, v / (total || 1)) * 110) : 2}px;background:${color};opacity:${claro ? .4 : 1};border-radius:4px 4px 0 0"></div></div>`;
+    $('pcEst').innerHTML = `<div style="display:flex;justify-content:space-around;align-items:flex-end;flex-wrap:wrap;gap:12px;min-height:170px">`
+      + [...Object.entries(cat), ['Total Real', [contados, real, '#24313A']]].map(([e, [c, u, color]]) =>
+        `<div style="text-align:center"><div style="display:flex;gap:4px;align-items:flex-end">${col(c, codigos.length, color)}${col(u, unidTotal, color, true)}</div><p class="text-xs font-semibold mt-1">${e}</p></div>`).join('')
+      + '</div><p class="text-xs mt-2">Barra oscura = códigos, barra clara = unidades. Total Real = contado sin el excedente.</p>';
     pintarDetalle();
   }
 
@@ -4122,19 +4136,35 @@ loadAllData();
       const d = origen === 'DATA' && contado(r.CANTIDAD) ? num(r.CANTIDAD) - num(r.SALDO) : null;
       return `<tr class="border-t border-surface-variant">${[origen, r.UBICACION || r['UBICACIÓN'] || '-', r.LOTE || '-', origen === 'DATA' ? fmt(num(r.SALDO)) : '-', contado(r.CANTIDAD) ? fmt(num(r.CANTIDAD)) : 'Pendiente', d === null ? '-' : (d > 0 ? '+' : '') + d].map(v => `<td class="p-1.5 font-data">${esc(v)}</td>`).join('')}</tr>`;
     };
-    return `<tr><td colspan="9" class="p-3 bg-surface-container-low"><table class="w-full text-xs"><tr class="text-left">${['Origen','Ubicación','Lote','Saldo','Conteo','Diferencia'].map(t => `<td class="p-1.5 font-semibold">${t}</td>`).join('')}</tr>${c.data.map(r => fila('DATA', r)).join('')}${c.manual.map(r => fila('HOJA MANUAL', r)).join('')}</table><button type="button" class="pc-tras underline text-xs mt-2" data-cod="${esc(c.codigo)}">${traslados.has(c.codigo) ? 'Ocultar' : 'Armar'} traslado TRFMAS</button></td></tr>`
+    return `<tr><td colspan="10" class="p-3 bg-surface-container-low"><table class="w-full text-xs"><tr class="text-left">${['Origen','Ubicación','Lote','Saldo','Conteo','Diferencia'].map(t => `<td class="p-1.5 font-semibold">${t}</td>`).join('')}</tr>${c.data.map(r => fila('DATA', r)).join('')}${c.manual.map(r => fila('HOJA MANUAL', r)).join('')}</table><button type="button" class="pc-tras underline text-xs mt-2" data-cod="${esc(c.codigo)}">${traslados.has(c.codigo) ? 'Ocultar' : 'Armar'} traslado TRFMAS</button></td></tr>`
       + (traslados.has(c.codigo) ? renderResumenSubtablaHtml(c.codigo, '', 9) : '');
   }
 
   function pintarDetalle() {
     const lista = filtrados();
     $('pcBody').innerHTML = lista.slice(0, 300).map(c => `<tr class="border-t border-surface-variant cursor-pointer pc-cod" data-cod="${esc(c.codigo)}">
+      <td class="p-2"><input type="checkbox" class="pc-sel" data-cod="${esc(c.codigo)}" ${marcados.has(c.codigo) ? 'checked' : ''}></td>
       <td class="p-2 font-data font-semibold whitespace-nowrap">${abiertos.has(c.codigo) ? '▼' : '▶'} ${esc(c.codigo)}</td><td class="p-2">${esc(c.desc)}</td><td class="p-2 font-data">${esc(c.ean)}</td>
       ${[c.ubics.length, c.ubPend, c.unid, c.inv, c.falta].map(v => `<td class="p-2 font-data">${fmt(v)}</td>`).join('')}<td class="p-2">${c.est}</td></tr>${abiertos.has(c.codigo) ? lineas(c) : ''}`).join('');
     $('pcPie').textContent = `Mostrando ${Math.min(300, lista.length)} de ${lista.length} códigos`;
   }
 
+  const marcar = () => {
+    dashSelected.clear();
+    dashFilteredRows.forEach((r, i) => { if (marcados.has(r.CODIGO)) dashSelected.add(dashRowKey(r, i)); });
+    pintarDetalle();
+  };
+  $('pcBody').addEventListener('change', e => {
+    if (!e.target.classList.contains('pc-sel')) return;
+    e.target.checked ? marcados.add(e.target.dataset.cod) : marcados.delete(e.target.dataset.cod);
+    marcar();
+  });
+  $('pcTodos').addEventListener('change', e => {
+    filtrados().forEach(c => e.target.checked ? marcados.add(c.codigo) : marcados.delete(c.codigo));
+    marcar();
+  });
   $('pcBody').addEventListener('click', e => {
+    if (e.target.matches('input')) return;
     const t = e.target.closest('.pc-tras'), f = e.target.closest('.pc-cod');
     const set = t ? traslados : abiertos, k = (t || f) && (t || f).dataset.cod;
     if (!k) return;
@@ -4145,7 +4175,7 @@ loadAllData();
   $('pcFiltro').addEventListener('change', pintarDetalle);
   $('pcExportar').textContent = 'Descargar detalle (.xls)';
   $('pcExportar').addEventListener('click', () => {
-    const lista = filtrados();
+    const lista = filtrados().filter(c => !marcados.size || marcados.has(c.codigo));
     const resumen = lista.map(c => ({ CODIGO: c.codigo, DESCRIPCION: c.desc, EAN: String(c.ean), TOTAL_UBICACIONES: c.ubics.length, UBIC_PENDIENTES: c.ubPend, UNIDADES: c.unid, INVENTARIADO: c.inv, PENDIENTE: c.falta, ESTATUS: c.est }));
     const lineas = lista.flatMap(c => [...c.data.map(r => ['DATA', r]), ...c.manual.map(r => ['HOJA MANUAL', r])].map(([origen, r]) => ({
       ORIGEN: origen, CODIGO: c.codigo, DESCRIPCION: c.desc, UBICACION: r.UBICACION || r['UBICACIÓN'] || '', LOTE_BPCS: r['LOTE BPCS'] || '', LOTE: r.LOTE || '',
@@ -4228,11 +4258,40 @@ loadAllData();
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'TRFMAS');
       XLSX.writeFile(wb, `TRFMAS_FALTANTES_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      window.registrarMovimientos('TRFMAS FALTANTES', sel.flatMap(({ r, qty }) => {
+        const base = { codigo: r.CODIGO, lote: String(r['LOTE BPCS'] || '').trim() };
+        const salida = [{ ...base, ubic: r.UBICACION, delta: -qty }];
+        return wh === 'PG' ? [...salida, { ...base, ubic: lc, delta: qty }] : salida;
+      }));
       dlg.close();
     };
     dlg.showModal();
   });
 })();
+</script>
+<script id="registrar-movimientos">
+/* Tras descargar, ofrece actualizar el saldo en DATA mediante Apps Script */
+window.registrarMovimientos = async function (tipo, movs) {
+  if (!GAS_URL) return;
+  if (!confirm('Archivo descargado. ¿Actualizar ahora el SALDO en DATA?')) return;
+  const lineas = movs.map(m => {
+    const filas = (DB.data || []).filter(r => r.CODIGO === m.codigo && String(r['LOTE BPCS'] || '').trim() === m.lote);
+    const actual = filas.filter(r => r.UBICACION === m.ubic), ref = actual[0] || filas[0] || {};
+    const saldo = actual.reduce((t, r) => t + (parseFloat(String(r.SALDO).replace(/,/g, '')) || 0), 0);
+    return { ...m, desc: ref.DESCRIPCION || '', ean: ref.EAN13 || '', loteProv: ref.LOTE || '', expira: ref.EXPIRA || '',
+      clave: [tipo, m.codigo, m.lote, m.ubic, m.delta, saldo].join('|') };
+  });
+  try {
+    const res = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ movimientos: { tipo, lineas } }) });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error);
+    alert(`Saldo actualizado: ${json.movimientos.aplicadas} movimiento(s). Ya registrados antes: ${json.movimientos.omitidas}. La página puede tardar unos minutos en mostrarlo.`);
+    loadAllData();
+  } catch (e) {
+    alert('No se actualizó DATA: ' + e.message);
+  }
+};
 </script>
 <script id="ajustes-lote">
 /* TRFMAS (mismo lote) y SIGTRA / SIWTRA (lote distinto) en Códigos con Faltante y/o Sobrante */
@@ -4282,7 +4341,7 @@ loadAllData();
   const btn = 'border border-outline-variant rounded-lg px-3 py-1.5 text-sm font-semibold';
   caja.innerHTML = `<h3 class="text-sm mb-3">Códigos con Faltante y/o Sobrante</h3>
     <div id="alBotones" class="flex flex-wrap gap-2 mb-3">${['TRFMAS', 'SIGTRA', 'SIWTRA'].map(t => `<button type="button" class="${btn}" data-al="${t}">${t}</button>`).join('')}</div>
-    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr>${['Código', 'Lote BPCS', 'Ubicación', 'Saldo', 'Contado', 'Diferencia'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="alBody"></tbody></table></div>`;
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="alTodos" title="Seleccionar todo"></th>${['Código', 'Lote BPCS', 'Ubicación', 'Saldo', 'Contado', 'Diferencia'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="alBody"></tbody></table></div>`;
   sub.appendChild(caja);
   const faltantes = [...document.querySelectorAll('#pcBarra button')].find(b => b.textContent === 'TRFMAS faltantes');
   if (faltantes) caja.querySelector('#alBotones').appendChild(faltantes);
@@ -4292,11 +4351,19 @@ loadAllData();
   estilo.textContent = '.pc-tras{display:none}';
   document.head.appendChild(estilo);
 
+  const elegidos = new Set();
+  caja.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'alTodos') cruzar().todas.forEach(x => t.checked ? elegidos.add(x.codigo) : elegidos.delete(x.codigo));
+    else if (t.classList.contains('al-cod')) t.checked ? elegidos.add(t.dataset.cod) : elegidos.delete(t.dataset.cod);
+    else return;
+    pintar();
+  });
   function pintar() {
     const { todas } = cruzar();
     caja.querySelector('#alBody').innerHTML = todas.sort((a, b) => a.codigo.localeCompare(b.codigo)).map(x =>
-      `<tr class="border-t border-surface-variant">${[x.codigo, x.lote || 'Sin lote', x.ubic, x.saldo, x.cont, (x.dif > 0 ? '+' : '') + x.dif].map(v => `<td class="p-2 font-data">${esc(v)}</td>`).join('')}</tr>`).join('')
-      || '<tr><td colspan="6" class="p-2">Sin faltantes ni sobrantes.</td></tr>';
+      `<tr class="border-t border-surface-variant"><td class="p-2"><input type="checkbox" class="al-cod" data-cod="${esc(x.codigo)}" ${elegidos.has(x.codigo) ? 'checked' : ''}></td>${[x.codigo, x.lote || 'Sin lote', x.ubic, x.saldo, x.cont, (x.dif > 0 ? '+' : '') + x.dif].map(v => `<td class="p-2 font-data">${esc(v)}</td>`).join('')}</tr>`).join('')
+      || '<tr><td colspan="7" class="p-2">Sin faltantes ni sobrantes.</td></tr>';
   }
 
   const dlg = document.createElement('dialog');
@@ -4306,7 +4373,7 @@ loadAllData();
   let comentario = 'AJUSTE DE INVENTARIO';
 
   function abrir(tipo) {
-    const c = cruzar(), pares = tipo === 'TRFMAS' ? c.trf : c.aj;
+    const c = cruzar(), pares = (tipo === 'TRFMAS' ? c.trf : c.aj).filter(p => !elegidos.size || elegidos.has(p.f.codigo));
     if (!pares.length) { alert(tipo === 'TRFMAS' ? 'No hay faltantes y sobrantes del mismo lote.' : 'No hay faltantes y sobrantes de lotes distintos.'); return; }
     const wh = (i, lado) => `<input class="al-wh border rounded px-1 w-12" data-i="${i}" data-l="${lado}" value="${esc(almacen[pares[i].id + lado] || 'PG')}">`;
     dlg.innerHTML = `<h3 class="text-base mb-2">${tipo}</h3>
@@ -4333,6 +4400,10 @@ loadAllData();
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), tipo);
       XLSX.writeFile(wb, tipo + '.xls', { bookType: 'biff8' });
+      const mov = (x, delta) => ({ codigo: x.codigo, lote: x.lote, ubic: x.ubic, delta });
+      window.registrarMovimientos(tipo, sel.flatMap(p => tipo === 'TRFMAS'
+        ? [mov(p.f, -p.q), { ...mov(p.s, p.q), lote: p.f.lote }]
+        : tipo === 'SIGTRA' ? [mov(p.f, -p.q)] : [mov(p.s, p.q)]));
     };
     dlg.showModal();
   }
