@@ -1229,6 +1229,22 @@ async function fetchCsv(url) {
   }
 }
 
+/* Lee en vivo por Apps Script; si falla, usa el CSV publicado (puede estar atrasado). */
+async function leerHoja(clave) {
+  if (GAS_URL && clave !== 'usuario') {
+    try {
+      const res = await fetch(GAS_URL + '?hoja=' + clave + '&t=' + Date.now(), { cache: 'no-store' });
+      const json = await res.json();
+      if (!json.ok) throw new Error(json.error);
+      return Papa.parse(Papa.unparse(json.filas), { header: true, skipEmptyLines: true }).data;
+    } catch (e) {
+      console.warn('Lectura en vivo falló (' + clave + '), se usa el CSV publicado:', e);
+      errorLectura = 'Lectura en vivo falló; los datos pueden estar atrasados';
+    }
+  }
+  return fetchCsv(SHEET_URLS[clave]);
+}
+
 // Códigos como texto y clasificación de ubicaciones.
 // Altura (solo números): 1-2 rack, 3-4 posición, 5-6 nivel. Anaquel: primera letra.
 function prepararFila(r) {
@@ -1253,7 +1269,7 @@ async function loadAllData() {
   if (icon) icon.classList.add('spin');
   const claves = ['ubicaciones','data','manual','maestra','detalle'];
   errorLectura = '';
-  const res = await Promise.all(claves.map(k => fetchCsv(SHEET_URLS[k])));
+  const res = await Promise.all(claves.map(leerHoja));
   DB = { usuario: [], saldo: [], venta: [] };
   claves.forEach((k, n) => DB[k] = res[n].map(prepararFila));
   document.getElementById('globalStatus').classList.add('hidden');
@@ -2025,6 +2041,8 @@ function obtenerDetalleUbicacionesCodigo(codBpcs, codCliente) {
   return [...filasDetalle, ...filasManual];
 }
 
+const fondoEstado = d => d === null || d === undefined ? '' : ` style="background:${d === 0 ? '#EAF6EC' : d > 0 ? '#FFF8DC' : '#FDECEC'}"`;
+
 function renderSaldoSubtablaHtml(codBpcs, codCliente, colspan) {
   const filas = obtenerDetalleUbicacionesCodigo(codBpcs, codCliente);
   if (filas.length === 0) {
@@ -2036,7 +2054,7 @@ function renderSaldoSubtablaHtml(codBpcs, codCliente, colspan) {
       : '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant ml-1.5 align-middle">Detalle</span>';
     const diffTxt = f.diferencia === null ? '-' : (f.diferencia > 0 ? '+' + f.diferencia.toLocaleString('es-PE') : f.diferencia.toLocaleString('es-PE'));
     const diffCls = f.diferencia === null ? 'text-on-surface-variant' : f.diferencia === 0 ? '' : (f.diferencia > 0 ? 'text-[#A86612]' : 'text-error');
-    return `<tr class="border-b border-surface-variant/70">
+    return `<tr class="border-b border-surface-variant/70"${fondoEstado(f.diferencia)}>
       <td class="py-1.5 px-3 font-data whitespace-nowrap">${f.ubicacion}${badge}</td>
       <td class="py-1.5 px-3 font-data whitespace-nowrap">${f.codigo}</td>
       <td class="py-1.5 px-3 truncate max-w-xs" title="${f.descripcionDeMaestra ? 'Descripción obtenida de la Maestra (no venía en el registro original)' : ''}">${f.descripcion || '-'}${f.descripcionDeMaestra ? ' <span class="text-[9px] italic text-on-surface-variant">(Maestra)</span>' : ''}</td>
@@ -2429,7 +2447,7 @@ function renderSaldoDetailTable() {
       : `<span class="text-on-surface-variant text-[11px]">-</span>`;
     const checked = saldoSelected.has(r.codBpcs) ? 'checked' : '';
     const expandido = saldoExpandido.has(r.codBpcs);
-    const filaPrincipal = `<tr class="border-b border-surface-variant hover:bg-surface-container-low">
+    const filaPrincipal = `<tr class="border-b border-surface-variant"${fondoEstado(r.estatus === 'PENDIENTE' ? null : r.diferencia)}>
       <td class="py-2 pl-3 pr-1"><input type="checkbox" data-saldorow="${r.codBpcs}" class="saldo-row-check rounded border-outline-variant" ${checked}></td>
       <td class="py-2 pl-1 pr-1 text-center"><button type="button" data-saldo-toggle="${r.codBpcs}" class="saldo-toggle-btn text-on-surface-variant hover:text-primary" title="Ver ubicaciones inventariadas"><span class="material-symbols-outlined text-[18px] inline-block transition-transform ${expandido ? 'rotate-90' : ''}">chevron_right</span></button></td>
       <td class="py-2 px-3 font-data font-semibold text-primary">${r.codBpcs}</td>
@@ -4023,13 +4041,19 @@ loadAllData();
       <div class="${card}"><h3 class="text-sm mb-2">Distribución por estatus (neto por código)</h3><div id="pcEst"></div></div>
     </div>
     <div class="${card}">
-      <h3 class="text-sm mb-2">Detalle por código</h3>
+      <div class="flex gap-2 mb-3" id="pcVistas">
+        <button type="button" data-vista="cod" class="rounded-lg px-4 py-1.5 text-sm border border-outline-variant">Detalle por código</button>
+        <button type="button" data-vista="ubi" class="rounded-lg px-4 py-1.5 text-sm border border-outline-variant">Detalle por ubicación</button>
+      </div>
       <div id="pcBarra" class="flex flex-wrap gap-2 mb-3">
         <input id="pcBuscar" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm" placeholder="Código, descripción, EAN o ubicación">
-        <select id="pcFiltro" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm"><option value="">Todos los estatus</option><option>Conforme</option><option>Faltante</option><option>Sobrante</option><option>Pendiente</option></select>
+        <select id="pcRackSel" aria-label="Rack" class="border border-outline-variant rounded-lg pl-3 pr-8 py-1.5 text-sm"></select>
+        <input id="pcUbi" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm" placeholder="Ubicación">
+        <span id="pcFiltro" title="Sin marcar = todos los estatus" class="flex flex-wrap items-center gap-3 border border-outline-variant rounded-lg px-3 py-1.5 text-sm"><label class="flex items-center gap-1"><input type="checkbox" value="Conforme"> Conforme</label><label class="flex items-center gap-1"><input type="checkbox" value="Faltante"> Faltante</label><label class="flex items-center gap-1"><input type="checkbox" value="Sobrante"> Sobrante</label><label class="flex items-center gap-1"><input type="checkbox" value="Pendiente"> Pendiente</label></span>
         <button id="pcExportar" type="button" class="border border-outline-variant rounded-lg px-3 py-1.5 text-sm">Exportar a Excel</button>
       </div>
-      <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="pcTodos" title="Seleccionar todo"></th>${['Código','Descripción','EAN','Total ubic.','Ubic. pend.','Unidades','Inventariado','Pendiente','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBody"></tbody></table></div>
+      <div id="pcTablaCod" class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="pcTodos" title="Seleccionar todo"></th>${['Código','Descripción','EAN','Total ubic.','Ubic. pend.','Unidades','Inventariado','Pendiente','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBody"></tbody></table></div>
+      <div id="pcTablaUbi" class="overflow-x-auto" style="display:none"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="pcTodosUbi" title="Seleccionar todo"></th>${['Ubicación','Rack','Códigos','Líneas','Líneas pend.','Saldo','Contado','Diferencia','Estatus'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="pcBodyUbi"></tbody></table></div>
       <p id="pcPie" class="text-xs mt-2"></p>
     </div>`;
   const fila = document.createElement('div');
@@ -4053,7 +4077,10 @@ loadAllData();
   if (rango) rango.querySelectorAll('input[type="date"]').forEach(i => { if (!sub.contains(i)) i.parentElement.style.display = 'none'; });
 
   const abiertos = new Set(), traslados = new Set(), marcados = new Set();
-  let codigos = [];
+  let codigos = [], ubicaciones = [], vista = 'cod';
+  const ubiAbiertas = new Set(), ubiMarcadas = new Set();
+  const ubicDe = r => String(r.UBICACION || r['UBICACIÓN'] || '').trim();
+  const rackDe = r => r.RACK || 'Sin ubicación';
   const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const num = v => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
   const contado = v => String(v ?? '').trim() !== '';
@@ -4090,6 +4117,21 @@ loadAllData();
       c.est = c.ubPend ? 'Pendiente' : c.inv === c.unid ? 'Conforme' : c.inv < c.unid ? 'Faltante' : 'Sobrante';
       return c;
     });
+    const porUbi = new Map();
+    const agrega = (origen, r) => {
+      const k = ubicDe(r) || 'Sin ubicación';
+      const u = porUbi.get(k) || porUbi.set(k, { ubic: k, rack: rackDe(r), lineas: [], cods: new Set(), pend: 0, saldo: 0, cont: 0 }).get(k);
+      u.lineas.push([origen, r]); u.cods.add(r.CODIGO); u.cont += num(r.CANTIDAD);
+      if (origen === 'DATA') { u.saldo += num(r.SALDO); if (!contado(r.CANTIDAD)) u.pend++; }
+    };
+    data.forEach(r => agrega('DATA', r));
+    manual.forEach(r => agrega('HOJA MANUAL', r));
+    ubicaciones = [...porUbi.values()].sort((a, b) => a.ubic.localeCompare(b.ubic, 'es', { numeric: true }));
+    ubicaciones.forEach(u => u.est = u.pend ? 'Pendiente' : u.cont === u.saldo ? 'Conforme' : u.cont < u.saldo ? 'Faltante' : 'Sobrante');
+    const sel = $('pcRackSel').value;
+    const lista = [...new Set(ubicaciones.map(u => u.rack))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    $('pcRackSel').innerHTML = '<option value="">Todos los racks</option>' + lista.map(k => `<option value="${esc(k)}">Rack ${esc(k)}</option>`).join('');
+    $('pcRackSel').value = lista.includes(sel) ? sel : '';
     const hechas = data.filter(r => contado(r.CANTIDAD));
     const ok = hechas.filter(r => num(r.CANTIDAD) === num(r.SALDO)).length;
     const racks = new Map();
@@ -4123,18 +4165,62 @@ loadAllData();
       + [...Object.entries(cat), ['Total Real', [contados, real, '#24313A']]].map(([e, [c, u, color]]) =>
         `<div style="text-align:center"><div style="display:flex;gap:4px;align-items:flex-end">${col(c, codigos.length, color)}${col(u, unidTotal, color, true)}</div><p class="text-xs font-semibold mt-1">${e}</p></div>`).join('')
       + '</div><p class="text-xs mt-2">Barra oscura = códigos, barra clara = unidades. Total Real = contado sin el excedente.</p>';
-    pintarDetalle();
+    pintarVista();
   }
 
+  const estatusMarcados = () => [...$('pcFiltro').querySelectorAll('input:checked')].map(i => i.value);
+  const texto = () => $('pcBuscar').value.trim().toLowerCase();
+
   function filtrados() {
-    const q = $('pcBuscar').value.trim().toLowerCase(), e = $('pcFiltro').value;
-    return codigos.filter(c => (!e || c.est === e) && (!q || [c.codigo, c.desc, c.ean, ...c.ubics].join(' ').toLowerCase().includes(q)));
+    const q = texto(), e = estatusMarcados(), rack = $('pcRackSel').value, u = $('pcUbi').value.trim().toLowerCase();
+    // rack y ubicación deben cumplirse en la misma línea; el estatus sigue siendo el neto del código
+    const enSitio = c => (!rack && !u) || [...c.data, ...c.manual].some(r => (!rack || rackDe(r) === rack) && (!u || ubicDe(r).toLowerCase().includes(u)));
+    return codigos.filter(c => (!e.length || e.includes(c.est)) && enSitio(c) && (!q || [c.codigo, c.desc, c.ean, ...c.ubics].join(' ').toLowerCase().includes(q)));
+  }
+
+  function filtradasUbi() {
+    const q = texto(), e = estatusMarcados(), rack = $('pcRackSel').value, u = $('pcUbi').value.trim().toLowerCase();
+    return ubicaciones.filter(x => (!e.length || e.includes(x.est)) && (!rack || x.rack === rack) && (!u || x.ubic.toLowerCase().includes(u))
+      && (!q || [x.ubic, ...x.lineas.map(([, r]) => [r.CODIGO, r.DESCRIPCION, r.EAN13].join(' '))].join(' ').toLowerCase().includes(q)));
+  }
+
+  function lineasUbi(x) {
+    const filas = x.lineas.map(([origen, r]) => {
+      const d = origen === 'DATA' && contado(r.CANTIDAD) ? num(r.CANTIDAD) - num(r.SALDO) : null;
+      return `<tr class="border-t border-surface-variant"${fondoEstado(d)}>${[origen, r.CODIGO, r.DESCRIPCION || '-', r.LOTE || '-', origen === 'DATA' ? fmt(num(r.SALDO)) : '-', contado(r.CANTIDAD) ? fmt(num(r.CANTIDAD)) : 'Pendiente', d === null ? '-' : (d > 0 ? '+' : '') + d].map(v => `<td class="p-1.5 font-data">${esc(v)}</td>`).join('')}</tr>`;
+    }).join('');
+    return `<tr><td colspan="10" class="p-3 bg-surface-container-low"><table class="w-full text-xs"><tr class="text-left">${['Origen','Código','Descripción','Lote','Saldo','Conteo','Diferencia'].map(t => `<td class="p-1.5 font-semibold">${t}</td>`).join('')}</tr>${filas}</table></td></tr>`;
+  }
+
+  function pintarUbicaciones() {
+    const lista = filtradasUbi();
+    $('pcBodyUbi').innerHTML = lista.slice(0, 300).map(x => {
+      const d = x.pend ? null : x.cont - x.saldo;
+      return `<tr class="border-t border-surface-variant cursor-pointer pc-ubi" data-ubi="${esc(x.ubic)}"${fondoEstado(d)}>
+      <td class="p-2"><input type="checkbox" class="pc-sel-ubi" data-ubi="${esc(x.ubic)}" ${ubiMarcadas.has(x.ubic) ? 'checked' : ''}></td>
+      <td class="p-2 font-data font-semibold whitespace-nowrap">${ubiAbiertas.has(x.ubic) ? '▼' : '▶'} ${esc(x.ubic)}</td><td class="p-2 font-data">${esc(x.rack)}</td>
+      ${[x.cods.size, x.lineas.length, x.pend, x.saldo, x.cont].map(v => `<td class="p-2 font-data">${fmt(v)}</td>`).join('')}<td class="p-2 font-data">${d === null ? '-' : (d > 0 ? '+' : '') + fmt(d)}</td><td class="p-2">${x.est}</td></tr>${ubiAbiertas.has(x.ubic) ? lineasUbi(x) : ''}`;
+    }).join('');
+    const sel = lista.filter(x => ubiMarcadas.has(x.ubic)).length;
+    $('pcExportar').textContent = sel ? `Descargar ${sel} marcadas (.xls)` : `Descargar ${lista.length} ubicaciones (.xls)`;
+    $('pcTodosUbi').checked = !!lista.length && sel === lista.length;
+    $('pcPie').textContent = `Mostrando ${Math.min(300, lista.length)} de ${lista.length} ubicaciones`;
+  }
+
+  function pintarVista() {
+    $('pcTablaCod').style.display = vista === 'cod' ? '' : 'none';
+    $('pcTablaUbi').style.display = vista === 'ubi' ? '' : 'none';
+    $('pcVistas').querySelectorAll('button').forEach(b => {
+      const on = b.dataset.vista === vista;
+      b.style.background = on ? '#24313A' : ''; b.style.color = on ? '#fff' : ''; b.setAttribute('aria-pressed', on);
+    });
+    vista === 'cod' ? pintarDetalle() : pintarUbicaciones();
   }
 
   function lineas(c) {
     const fila = (origen, r) => {
       const d = origen === 'DATA' && contado(r.CANTIDAD) ? num(r.CANTIDAD) - num(r.SALDO) : null;
-      return `<tr class="border-t border-surface-variant">${[origen, r.UBICACION || r['UBICACIÓN'] || '-', r.LOTE || '-', origen === 'DATA' ? fmt(num(r.SALDO)) : '-', contado(r.CANTIDAD) ? fmt(num(r.CANTIDAD)) : 'Pendiente', d === null ? '-' : (d > 0 ? '+' : '') + d].map(v => `<td class="p-1.5 font-data">${esc(v)}</td>`).join('')}</tr>`;
+      return `<tr class="border-t border-surface-variant"${fondoEstado(d)}>${[origen, r.UBICACION || r['UBICACIÓN'] || '-', r.LOTE || '-', origen === 'DATA' ? fmt(num(r.SALDO)) : '-', contado(r.CANTIDAD) ? fmt(num(r.CANTIDAD)) : 'Pendiente', d === null ? '-' : (d > 0 ? '+' : '') + d].map(v => `<td class="p-1.5 font-data">${esc(v)}</td>`).join('')}</tr>`;
     };
     return `<tr><td colspan="10" class="p-3 bg-surface-container-low"><table class="w-full text-xs"><tr class="text-left">${['Origen','Ubicación','Lote','Saldo','Conteo','Diferencia'].map(t => `<td class="p-1.5 font-semibold">${t}</td>`).join('')}</tr>${c.data.map(r => fila('DATA', r)).join('')}${c.manual.map(r => fila('HOJA MANUAL', r)).join('')}</table><button type="button" class="pc-tras underline text-xs mt-2" data-cod="${esc(c.codigo)}">${traslados.has(c.codigo) ? 'Ocultar' : 'Armar'} traslado TRFMAS</button></td></tr>`
       + (traslados.has(c.codigo) ? renderResumenSubtablaHtml(c.codigo, '', 9) : '');
@@ -4142,10 +4228,13 @@ loadAllData();
 
   function pintarDetalle() {
     const lista = filtrados();
-    $('pcBody').innerHTML = lista.slice(0, 300).map(c => `<tr class="border-t border-surface-variant cursor-pointer pc-cod" data-cod="${esc(c.codigo)}">
+    $('pcBody').innerHTML = lista.slice(0, 300).map(c => `<tr class="border-t border-surface-variant cursor-pointer pc-cod" data-cod="${esc(c.codigo)}"${fondoEstado({ Conforme: 0, Sobrante: 1, Faltante: -1 }[c.est])}>
       <td class="p-2"><input type="checkbox" class="pc-sel" data-cod="${esc(c.codigo)}" ${marcados.has(c.codigo) ? 'checked' : ''}></td>
       <td class="p-2 font-data font-semibold whitespace-nowrap">${abiertos.has(c.codigo) ? '▼' : '▶'} ${esc(c.codigo)}</td><td class="p-2">${esc(c.desc)}</td><td class="p-2 font-data">${esc(c.ean)}</td>
       ${[c.ubics.length, c.ubPend, c.unid, c.inv, c.falta].map(v => `<td class="p-2 font-data">${fmt(v)}</td>`).join('')}<td class="p-2">${c.est}</td></tr>${abiertos.has(c.codigo) ? lineas(c) : ''}`).join('');
+    const sel = lista.filter(c => marcados.has(c.codigo)).length;
+    $('pcExportar').textContent = sel ? `Descargar ${sel} marcados (.xls)` : `Descargar ${lista.length} códigos (.xls)`;
+    $('pcTodos').checked = !!lista.length && sel === lista.length;
     $('pcPie').textContent = `Mostrando ${Math.min(300, lista.length)} de ${lista.length} códigos`;
   }
 
@@ -4171,11 +4260,39 @@ loadAllData();
     set.has(k) ? set.delete(k) : set.add(k);
     pintarDetalle();
   });
-  $('pcBuscar').addEventListener('input', pintarDetalle);
-  $('pcFiltro').addEventListener('change', pintarDetalle);
-  $('pcExportar').textContent = 'Descargar detalle (.xls)';
+  $('pcBuscar').addEventListener('input', pintarVista);
+  $('pcUbi').addEventListener('input', pintarVista);
+  $('pcRackSel').addEventListener('change', pintarVista);
+  $('pcFiltro').addEventListener('change', pintarVista);
+  $('pcVistas').addEventListener('click', e => { const b = e.target.closest('[data-vista]'); if (b) { vista = b.dataset.vista; pintarVista(); } });
+  $('pcBodyUbi').addEventListener('change', e => {
+    if (!e.target.classList.contains('pc-sel-ubi')) return;
+    e.target.checked ? ubiMarcadas.add(e.target.dataset.ubi) : ubiMarcadas.delete(e.target.dataset.ubi);
+    pintarUbicaciones();
+  });
+  $('pcTodosUbi').addEventListener('change', e => {
+    filtradasUbi().forEach(x => e.target.checked ? ubiMarcadas.add(x.ubic) : ubiMarcadas.delete(x.ubic));
+    pintarUbicaciones();
+  });
+  $('pcBodyUbi').addEventListener('click', e => {
+    if (e.target.matches('input')) return;
+    const f = e.target.closest('.pc-ubi');
+    if (!f) return;
+    const k = f.dataset.ubi;
+    ubiAbiertas.has(k) ? ubiAbiertas.delete(k) : ubiAbiertas.add(k);
+    pintarUbicaciones();
+  });
   $('pcExportar').addEventListener('click', () => {
-    const lista = filtrados().filter(c => !marcados.size || marcados.has(c.codigo));
+    if (vista === 'ubi') {
+      const vistas = filtradasUbi(), elegidas = vistas.filter(x => ubiMarcadas.has(x.ubic)), lista = elegidas.length ? elegidas : vistas;
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(lista.map(x => ({ UBICACION: x.ubic, RACK: x.rack, CODIGOS: x.cods.size, LINEAS: x.lineas.length, LINEAS_PENDIENTES: x.pend, SALDO: x.saldo, CONTADO: x.cont, DIFERENCIA: x.pend ? '' : x.cont - x.saldo, ESTATUS: x.est }))), 'Por ubicacion');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(lista.flatMap(x => x.lineas.map(([origen, r]) => ({ ORIGEN: origen, UBICACION: x.ubic, RACK: x.rack, CODIGO: r.CODIGO, DESCRIPCION: r.DESCRIPCION || '', LOTE: r.LOTE || '', SALDO: origen === 'DATA' ? num(r.SALDO) : '', CONTEO: contado(r.CANTIDAD) ? num(r.CANTIDAD) : '' })))), 'Lineas');
+      XLSX.writeFile(wb, 'Detalle_por_ubicacion.xls', { bookType: 'biff8' });
+      return;
+    }
+    const vistos = filtrados(), elegidos = vistos.filter(c => marcados.has(c.codigo));
+    const lista = elegidos.length ? elegidos : vistos;
     const resumen = lista.map(c => ({ CODIGO: c.codigo, DESCRIPCION: c.desc, EAN: String(c.ean), TOTAL_UBICACIONES: c.ubics.length, UBIC_PENDIENTES: c.ubPend, UNIDADES: c.unid, INVENTARIADO: c.inv, PENDIENTE: c.falta, ESTATUS: c.est }));
     const lineas = lista.flatMap(c => [...c.data.map(r => ['DATA', r]), ...c.manual.map(r => ['HOJA MANUAL', r])].map(([origen, r]) => ({
       ORIGEN: origen, CODIGO: c.codigo, DESCRIPCION: c.desc, UBICACION: r.UBICACION || r['UBICACIÓN'] || '', LOTE_BPCS: r['LOTE BPCS'] || '', LOTE: r.LOTE || '',
@@ -4310,11 +4427,11 @@ window.registrarMovimientos = async function (tipo, movs) {
     const m = new Map();
     const linea = r => {
       const k = [r.CODIGO, ubic(r), lote(r)].join('|');
-      if (!m.has(k)) m.set(k, { codigo: r.CODIGO, ubic: ubic(r), lote: lote(r), expira: r.EXPIRA || '', id: r.ID_DATA || '', saldo: 0, cont: 0, contada: false });
+      if (!m.has(k)) m.set(k, { codigo: r.CODIGO, ubic: ubic(r), lote: lote(r), expira: r.EXPIRA || '', ean: r.EAN13 || '', id: r.ID_DATA || '', saldo: 0, cont: 0, contada: false });
       return m.get(k);
     };
     (DB.data || []).filter(r => r.CODIGO && hay(r.CANTIDAD)).forEach(r => { const x = linea(r); x.saldo += n(r.SALDO); x.cont += n(r.CANTIDAD); x.contada = true; });
-    (DB.manual || []).filter(r => r.CODIGO && hay(r.CANTIDAD)).forEach(r => { const x = linea(r); x.cont += n(r.CANTIDAD); x.expira = x.expira || r.EXPIRA || ''; });
+    (DB.manual || []).filter(r => r.CODIGO && hay(r.CANTIDAD)).forEach(r => { const x = linea(r); x.ean = x.ean || r.EAN13 || ''; x.cont += n(r.CANTIDAD); x.expira = x.expira || r.EXPIRA || ''; });
     const todas = [...m.values()].map(x => ({ ...x, dif: Math.round(x.cont - x.saldo) })).filter(x => x.dif);
     const falt = todas.filter(x => x.dif < 0).map(x => ({ ...x, resta: -x.dif }));
     const sobr = todas.filter(x => x.dif > 0).map(x => ({ ...x, resta: x.dif }));
@@ -4331,6 +4448,11 @@ window.registrarMovimientos = async function (tipo, movs) {
     const trf = parear(true), aj = parear(false);
     return { todas, trf, aj, falt };
   }
+  const eanDe = x => x.ean || ((DB.maestra || []).find(r => (r.CODIGO || r.CODICE) === x.codigo) || {}).EAN13 || '';
+  function usos(c, x) {
+    const k = [x.codigo, x.ubic, x.lote].join('|'), es = y => [y.codigo, y.ubic, y.lote].join('|') === k;
+    return [c.trf.some(p => es(p.f) || es(p.s)) && 'TRFMAS', c.aj.some(p => es(p.f)) && 'SIGTRA', c.aj.some(p => es(p.s)) && 'SIWTRA'].filter(Boolean).join(' + ') || 'Sin cruce';
+  }
   window.restoFaltantes = () => cruzar().falt.filter(f => f.resta > 0 && f.id)
     .map(f => ({ r: { CODIGO: f.codigo, 'LOTE BPCS': f.lote, UBICACION: f.ubic, ID_DATA: f.id }, qty: f.resta }));
 
@@ -4341,7 +4463,7 @@ window.registrarMovimientos = async function (tipo, movs) {
   const btn = 'border border-outline-variant rounded-lg px-3 py-1.5 text-sm font-semibold';
   caja.innerHTML = `<h3 class="text-sm mb-3">Códigos con Faltante y/o Sobrante</h3>
     <div id="alBotones" class="flex flex-wrap gap-2 mb-3">${['TRFMAS', 'SIGTRA', 'SIWTRA'].map(t => `<button type="button" class="${btn}" data-al="${t}">${t}</button>`).join('')}</div>
-    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="alTodos" title="Seleccionar todo"></th>${['Código', 'Lote BPCS', 'Ubicación', 'Saldo', 'Contado', 'Diferencia'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="alBody"></tbody></table></div>`;
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr><th class="p-2"><input type="checkbox" id="alTodos" title="Seleccionar todo"></th>${['Código', 'EAN', 'Lote BPCS', 'Ubicación', 'Saldo', 'Contado', 'Diferencia', 'Uso'].map(t => `<th class="p-2 text-left">${t}</th>`).join('')}</tr></thead><tbody id="alBody"></tbody></table></div>`;
   sub.appendChild(caja);
   const faltantes = [...document.querySelectorAll('#pcBarra button')].find(b => b.textContent === 'TRFMAS faltantes');
   if (faltantes) caja.querySelector('#alBotones').appendChild(faltantes);
@@ -4360,10 +4482,10 @@ window.registrarMovimientos = async function (tipo, movs) {
     pintar();
   });
   function pintar() {
-    const { todas } = cruzar();
+    const c = cruzar(), { todas } = c;
     caja.querySelector('#alBody').innerHTML = todas.sort((a, b) => a.codigo.localeCompare(b.codigo)).map(x =>
-      `<tr class="border-t border-surface-variant"><td class="p-2"><input type="checkbox" class="al-cod" data-cod="${esc(x.codigo)}" ${elegidos.has(x.codigo) ? 'checked' : ''}></td>${[x.codigo, x.lote || 'Sin lote', x.ubic, x.saldo, x.cont, (x.dif > 0 ? '+' : '') + x.dif].map(v => `<td class="p-2 font-data">${esc(v)}</td>`).join('')}</tr>`).join('')
-      || '<tr><td colspan="7" class="p-2">Sin faltantes ni sobrantes.</td></tr>';
+      `<tr class="border-t border-surface-variant"${fondoEstado(x.dif)}><td class="p-2"><input type="checkbox" class="al-cod" data-cod="${esc(x.codigo)}" ${elegidos.has(x.codigo) ? 'checked' : ''}></td>${[x.codigo, eanDe(x), x.lote || 'Sin lote', x.ubic, x.saldo, x.cont, (x.dif > 0 ? '+' : '') + x.dif, usos(c, x)].map(v => `<td class="p-2 font-data">${esc(v)}</td>`).join('')}</tr>`).join('')
+      || '<tr><td colspan="9" class="p-2">Sin faltantes ni sobrantes.</td></tr>';
   }
 
   const dlg = document.createElement('dialog');
@@ -4378,8 +4500,8 @@ window.registrarMovimientos = async function (tipo, movs) {
     const wh = (i, lado) => `<input class="al-wh border rounded px-1 w-12" data-i="${i}" data-l="${lado}" value="${esc(almacen[pares[i].id + lado] || 'PG')}">`;
     dlg.innerHTML = `<h3 class="text-base mb-2">${tipo}</h3>
       ${tipo === 'TRFMAS' ? '' : `<label class="text-xs">RCCMT <input id="alCom" class="border rounded px-2 py-1 w-72" value="${esc(comentario)}"></label>`}
-      <div style="max-height:55vh;overflow:auto" class="my-2"><table class="w-full text-xs"><tr class="text-left">${['', 'Código', 'Retira lote', 'Almacén', 'Ubicación', 'Ingresa lote', 'Almacén', 'Ubicación', 'Cantidad'].map(t => `<th class="p-1">${t}</th>`).join('')}</tr>
-      ${pares.map((p, i) => `<tr><td class="p-1"><input type="checkbox" class="al-sel" value="${i}" ${fuera.has(p.id) ? '' : 'checked'}></td><td>${esc(p.f.codigo)}</td><td>${esc(p.f.lote)}</td><td>${wh(i, 'f')}</td><td>${esc(p.f.ubic)}</td><td>${esc(p.s.lote)}</td><td>${wh(i, 's')}</td><td>${esc(p.s.ubic)}</td><td>${p.q}</td></tr>`).join('')}</table></div>
+      <div style="max-height:55vh;overflow:auto" class="my-2"><table class="w-full text-xs"><tr class="text-left">${['', 'Código', 'EAN', 'Retira lote', 'Almacén', 'Ubicación', 'Ingresa lote', 'Almacén', 'Ubicación', 'Cantidad'].map(t => `<th class="p-1">${t}</th>`).join('')}</tr>
+      ${pares.map((p, i) => `<tr><td class="p-1"><input type="checkbox" class="al-sel" value="${i}" ${fuera.has(p.id) ? '' : 'checked'}></td><td>${esc(p.f.codigo)}</td><td>${esc(eanDe(p.f))}</td><td>${esc(p.f.lote)}</td><td>${wh(i, 'f')}</td><td>${esc(p.f.ubic)}</td><td>${esc(p.s.lote)}</td><td>${wh(i, 's')}</td><td>${esc(p.s.ubic)}</td><td>${p.q}</td></tr>`).join('')}</table></div>
       <div class="flex gap-2 justify-end"><button type="button" id="alCerrar" class="${btn}">Cerrar</button><button type="button" id="alBajar" class="${btn}">Descargar ${tipo}</button></div>`;
     dlg.querySelectorAll('.al-wh').forEach(e => e.onchange = () => almacen[pares[e.dataset.i].id + e.dataset.l] = e.value.trim().toUpperCase());
     dlg.querySelectorAll('.al-sel').forEach(e => e.onchange = () => e.checked ? fuera.delete(pares[e.value].id) : fuera.add(pares[e.value].id));
