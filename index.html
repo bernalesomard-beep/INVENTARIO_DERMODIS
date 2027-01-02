@@ -4007,18 +4007,25 @@ br.id = 'btnRechequeo'; br.textContent = 'Formato de rechequeo';
 ref.after(br);
 br.addEventListener('click', () => {
   const base = dashSelected.size ? dashFilteredRows.filter((r, i) => dashSelected.has(dashRowKey(r, i))) : dashFilteredRows;
-  const filas = base.filter(r => {
-    const s = parseFloat(r.SALDO), c = parseFloat(r.CANTIDAD);
-    return !isNaN(s) && !isNaN(c) && s !== c;
-  }).sort((a, b) => (a.UBICACION || '').localeCompare(b.UBICACION || ''));
-  if (!filas.length) { alert('No hay líneas con diferencia para rechequear.'); return; }
-  const ws = XLSX.utils.json_to_sheet(filas.map(r => ({
-    UBICACION: r.UBICACION, 'RACK/ANAQUEL': r.RACK, POSICION: r.POSICION, NIVEL: r.NIVEL,
-    CODIGO: r.CODIGO, DESCRIPCION: r.DESCRIPCION, EAN13: r.EAN13, LOTE: r.LOTE,
-    SALDO: r.SALDO, CONTEO: r.CANTIDAD, DIFERENCIA: parseFloat(r.CANTIDAD) - parseFloat(r.SALDO),
-    RECONTEO: '', OBSERVACION: ''
-  })));
-  ws['!cols'] = [12,14,9,7,18,40,16,14,8,8,11,12,24].map(wch => ({ wch }));
+  const num = v => parseFloat(String(v ?? '').replace(/,/g, ''));
+  // con códigos marcados salen esos; si no, los que tienen alguna línea con diferencia
+  const codigos = new Set(base.filter(r => dashSelected.size || (!isNaN(num(r.SALDO)) && !isNaN(num(r.CANTIDAD)) && num(r.SALDO) !== num(r.CANTIDAD))).map(r => r.CODIGO));
+  const ubic = r => String(r.UBICACION || r['UBICACIÓN'] || '');
+  const filas = [...(DB.data || []).map(r => ['DATA', r]), ...(DB.manual || []).map(r => ['MANUAL', r])]
+    .filter(([, r]) => r.CODIGO && codigos.has(r.CODIGO))
+    .sort(([, a], [, b]) => String(a.CODIGO).localeCompare(String(b.CODIGO)) || ubic(a).localeCompare(ubic(b), 'es', { numeric: true }));
+  if (!filas.length) { alert('No hay líneas para rechequear.'); return; }
+  const ws = XLSX.utils.json_to_sheet(filas.map(([origen, r]) => {
+    const s = origen === 'DATA' ? num(r.SALDO) : NaN, c = num(r.CANTIDAD), d = c - s;
+    return {
+      UBICACION: ubic(r), 'RACK/ANAQUEL': r.RACK, POSICION: r.POSICION, NIVEL: r.NIVEL,
+      CODIGO: r.CODIGO, DESCRIPCION: r.DESCRIPCION, EAN13: r.EAN13 || r['EAN 13'], LOTE: r.LOTE,
+      SALDO: origen === 'DATA' ? r.SALDO : '', CONTEO: r.CANTIDAD, DIFERENCIA: isNaN(d) ? '' : d,
+      ESTATUS: origen !== 'DATA' ? 'Hoja manual' : isNaN(d) ? 'Pendiente' : d === 0 ? 'Conforme' : d < 0 ? 'Faltante' : 'Sobrante',
+      RECONTEO: '', OBSERVACION: ''
+    };
+  }));
+  ws['!cols'] = [12,14,9,7,18,40,16,14,8,8,11,12,12,24].map(wch => ({ wch }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Rechequeo');
   XLSX.writeFile(wb, 'Rechequeo_' + new Date().toISOString().slice(0, 10) + '.xlsx');
